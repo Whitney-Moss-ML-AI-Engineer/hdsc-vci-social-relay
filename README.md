@@ -14,7 +14,7 @@ It is the fourth isolated project next to hdsc-vci-crm, hdsc-vci-web and hdsc-vc
 | Gmail / Outlook | Send one email to one investor after you press Send | Address must come from your file or a source link; opt-out line required; 40/day cap |
 | X | Post with an image; send a DM to an @handle | DMs only reach people who accept messages from you; 20/day cap; X's paid API tier |
 | Facebook | Post text, image or video to your Page | Page posts only (no personal profile posting API) |
-| Instagram | Post an image or Reel to your professional account | Needs a Business or Creator account linked to your Facebook Page. Instagram DMs can only answer people who wrote first, so they are not offered. |
+| Instagram | Post an image or Reel to your professional account | Connect it on its own with Instagram Login (no Facebook Page needed), or through your Facebook Page. Up to 50 API posts a day. Instagram DMs can only answer people who wrote first, so they are not offered. |
 | TikTok | Send a video or photo to your TikTok inbox to finish in the app (default), or post directly | Until TikTok audits your app, direct posts are private ("only me"). Photo posts need this relay's address verified in the TikTok portal. |
 | Canva | Browse your designs, open a new design at a social size, export PNG/JPG/MP4 for posting | Canva Connect API integration |
 
@@ -34,7 +34,7 @@ Nothing is sent on a schedule or in bulk. One press of Send in the app = one pos
    finished steps are skipped.
 5. At the end it prints a **connection code** that starts with `hdscrelay:`. In the app go to **Connections → Your relay**,
    paste the code and press **Save & test**.
-6. Next to each app in Connections (Canva, LinkedIn, Gmail, Outlook, X, Facebook + Instagram, TikTok), press **Set up**. The
+6. Next to each app in Connections (Canva, LinkedIn, Gmail, Outlook, X, Instagram, Facebook + Instagram, TikTok), press **Set up**. The
    guide shows the exact page to open, a button to copy the redirect link, and boxes to paste the two keys the platform gives
    you. Then press **Connect** and sign in. You never need the command line for this part.
 
@@ -66,6 +66,7 @@ code into each app). Keep the code private; it works like a password.
 | Outlook | entra.microsoft.com → App registrations (any account type) → Web platform | `/v1/callback/microsoft` | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` |
 | X | developer.x.com → Project → App → User authentication: OAuth 2.0, Web App (confidential) | `/v1/callback/x` | `X_CLIENT_ID`, `X_CLIENT_SECRET` |
 | Facebook + Instagram | developers.facebook.com → Create app (Business) → Facebook Login for Business, Instagram Graph API | `/v1/callback/meta` | `META_APP_ID`, `META_APP_SECRET` |
+| Instagram (no Facebook Page) | developers.facebook.com → your app → Instagram → API setup with Instagram login → Business login settings. Copy the Instagram App ID and Instagram App Secret (not the Facebook ones) | `/v1/callback/instagram` | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` |
 | TikTok | developers.tiktok.com → Manage apps → Login Kit + Content Posting API | `/v1/callback/tiktok` | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` |
 | Canva | canva.com/developers → Your integrations → Create (Public or Private) → Scopes: design read/write, profile read | `/v1/callback/canva` | `CANVA_CLIENT_ID`, `CANVA_CLIENT_SECRET` |
 

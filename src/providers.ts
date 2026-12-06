@@ -58,6 +58,13 @@ export const PROVIDERS: Record<ProviderId, Cfg> = {
     scopes: () => ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "instagram_basic", "instagram_content_publish", "business_management"],
     scopeSep: ",", clientId: env => env.META_APP_ID, clientSecret: env => env.META_APP_SECRET, pkce: false,
   },
+  instagram: {
+    id: "instagram", label: "Instagram",
+    authorize: () => "https://www.instagram.com/oauth/authorize",
+    token: () => "https://api.instagram.com/oauth/access_token",
+    scopes: () => ["instagram_business_basic", "instagram_business_content_publish"],
+    scopeSep: ",", clientId: env => env.INSTAGRAM_APP_ID, clientSecret: env => env.INSTAGRAM_APP_SECRET, pkce: false,
+  },
   tiktok: {
     id: "tiktok", label: "TikTok",
     authorize: () => "https://www.tiktok.com/v2/auth/authorize/",
@@ -105,8 +112,9 @@ async function tokenRequest(env: Env, p: ProviderId, params: Record<string, stri
   else { body.set(c.clientIdParam ?? "client_id", c.clientId(env)!); body.set("client_secret", c.clientSecret(env)!); }
   if (c.basicAuth) body.set("client_id", c.clientId(env)!);
   const res = await f(c.token(env), { method: "POST", headers, body });
-  const json = await res.json().catch(() => ({})) as TokenResponse & { error?: string; error_description?: string };
-  if (!res.ok || !json.access_token) throw new HttpError(502, `${c.label} sign-in failed: ${json.error_description || json.error || res.status}`);
+  let json = await res.json().catch(() => ({})) as TokenResponse & { error?: string; error_description?: string; error_message?: string; data?: TokenResponse[] };
+  if (!json.access_token && Array.isArray(json.data) && json.data[0]?.access_token) json = { ...json, ...json.data[0] };
+  if (!res.ok || !json.access_token) throw new HttpError(502, `${c.label} sign-in failed: ${json.error_description || json.error_message || json.error || res.status}`);
   return json;
 }
 
@@ -115,6 +123,7 @@ export async function exchangeCode(env: Env, p: ProviderId, code: string, verifi
   if (PROVIDERS[p].pkce) params.code_verifier = verifier;
   let t = await tokenRequest(env, p, params, f);
   if (p === "meta") t = await metaLongLived(env, t.access_token, f);
+  if (p === "instagram") t = await igLongLived(env, t.access_token, f);
   const conn: Connection = {
     provider: p, access_token: t.access_token, refresh_token: t.refresh_token, scope: t.scope,
     expires_at: t.expires_in ? Date.now() + t.expires_in * 1000 : undefined,
@@ -130,6 +139,27 @@ async function metaLongLived(env: Env, shortToken: string, f: Fetch): Promise<To
   const j = await res.json() as TokenResponse;
   return res.ok && j.access_token ? j : { access_token: shortToken };
 }
+
+/** Instagram Login: swap the 1-hour token for a 60-day one. */
+async function igLongLived(env: Env, shortToken: string, f: Fetch): Promise<TokenResponse> {
+  const q = new URLSearchParams({ grant_type: "ig_exchange_token", client_secret: env.INSTAGRAM_APP_SECRET!, access_token: shortToken });
+  const res = await f(`https://graph.instagram.com/access_token?${q}`);
+  const j = await res.json().catch(() => ({})) as TokenResponse;
+  if (!res.ok || !j.access_token) throw new HttpError(502, "Instagram sign-in failed: couldn't get a long-lived token.");
+  return j;
+}
+
+/** Instagram Login tokens have no refresh token: the long-lived token itself is renewed for another 60 days. */
+async function igRefresh(c: Connection, f: Fetch): Promise<void> {
+  const q = new URLSearchParams({ grant_type: "ig_refresh_token", access_token: c.access_token });
+  const res = await f(`https://graph.instagram.com/refresh_access_token?${q}`);
+  const j = await res.json().catch(() => ({})) as TokenResponse;
+  if (!res.ok || !j.access_token) throw new HttpError(401, "Instagram sign-in expired. Reconnect it in Connections.");
+  c.access_token = j.access_token;
+  c.expires_at = j.expires_in ? Date.now() + j.expires_in * 1000 : undefined;
+}
+
+export const IG_REFRESH_WINDOW = 7 * 24 * 3600 * 1000; // renew when under 7 days remain
 
 export async function getJson(f: Fetch, url: string, token: string, extra: Record<string, string> = {}) {
   const res = await f(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...extra } });
@@ -149,6 +179,10 @@ async function identify(env: Env, c: Connection, f: Fetch, openId?: string) {
       const u = await getJson(f, "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name", t);
       c.account = { id: u.data?.user?.open_id ?? openId ?? "", name: u.data?.user?.display_name ?? "TikTok account" }; break;
     }
+    case "instagram": {
+      const u = await getJson(f, `https://graph.instagram.com/${graphVersion(env)}/me?fields=user_id,username`, t);
+      c.account = { id: String(u.user_id ?? u.id ?? ""), name: u.username ? "@" + u.username : "Instagram account" }; break;
+    }
     case "canva": { const u = await getJson(f, "https://api.canva.com/rest/v1/users/me/profile", t); c.account = { id: "me", name: u.profile?.display_name ?? "Canva" }; break; }
     case "meta": {
       const v = graphVersion(env);
@@ -166,6 +200,13 @@ async function identify(env: Env, c: Connection, f: Fetch, openId?: string) {
 export async function usable(env: Env, p: ProviderId, f: Fetch = fetch): Promise<Connection> {
   const c = await getConnection(env, p);
   if (!c) throw new HttpError(409, `${PROVIDERS[p].label} isn't connected. Connect it in the app's Connections screen.`);
+  if (p === "instagram") {
+    if (!c.expires_at || c.expires_at - Date.now() > IG_REFRESH_WINDOW) return c;
+    if (c.expires_at <= Date.now()) throw new HttpError(401, "Instagram sign-in expired. Reconnect it in Connections.");
+    await igRefresh(c, f);
+    await saveConnection(env, c);
+    return c;
+  }
   if (!c.expires_at || c.expires_at - Date.now() > 60_000) return c;
   if (!c.refresh_token) throw new HttpError(401, `${PROVIDERS[p].label} sign-in expired. Reconnect it in Connections.`);
   const t = await tokenRequest(env, p, { grant_type: "refresh_token", refresh_token: c.refresh_token }, f);

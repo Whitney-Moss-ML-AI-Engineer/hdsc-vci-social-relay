@@ -16,6 +16,7 @@ export interface Env {
   MICROSOFT_CLIENT_ID?: string; MICROSOFT_CLIENT_SECRET?: string;
   X_CLIENT_ID?: string; X_CLIENT_SECRET?: string;
   META_APP_ID?: string; META_APP_SECRET?: string; META_GRAPH_VERSION?: string;
+  INSTAGRAM_APP_ID?: string; INSTAGRAM_APP_SECRET?: string; // Instagram API with Instagram Login (no Facebook Page)
   TIKTOK_CLIENT_KEY?: string; TIKTOK_CLIENT_SECRET?: string;
   CANVA_CLIENT_ID?: string; CANVA_CLIENT_SECRET?: string;
   ANTHROPIC_API_KEY?: string; ANTHROPIC_MODEL?: string;

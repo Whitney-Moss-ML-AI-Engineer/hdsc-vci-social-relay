@@ -85,6 +85,26 @@ describe("connecting apps", () => {
     const again = await handle(new Request(`https://relay.example.workers.dev/v1/callback/canva?code=C&state=${state}`), env, f);
     expect(again.status).toBe(400); // state is single use
   });
+  it("connects Instagram with Instagram Login and keeps a 60-day token", async () => {
+    env.INSTAGRAM_APP_ID = "igapp"; env.INSTAGRAM_APP_SECRET = "igsecret";
+    const r = await handle(req("/v1/connect/instagram", { method: "POST" }), env);
+    const u = new URL((await r.json() as { url: string }).url);
+    expect(u.origin + u.pathname).toBe("https://www.instagram.com/oauth/authorize");
+    expect(u.searchParams.get("scope")).toBe("instagram_business_basic,instagram_business_content_publish");
+    expect(u.searchParams.get("client_id")).toBe("igapp");
+    expect(u.searchParams.has("code_challenge")).toBe(false);
+    const { f, calls } = mockFetch([
+      [/api\.instagram\.com\/oauth\/access_token/, () => ok({ data: [{ access_token: "SHORT", user_id: "1784", permissions: "instagram_business_basic" }] })],
+      [/graph\.instagram\.com\/access_token\?/, c => { expect(c.url).toContain("grant_type=ig_exchange_token"); expect(c.url).toContain("access_token=SHORT"); return ok({ access_token: "LONG", token_type: "bearer", expires_in: 5184000 }); }],
+      [/graph\.instagram\.com\/v23\.0\/me/, c => { expect((c.init!.headers as any).Authorization).toBe("Bearer LONG"); return ok({ user_id: "1784", username: "heavydutysecurityco" }); }],
+    ]);
+    const cb = await handle(new Request(`https://relay.example.workers.dev/v1/callback/instagram?code=C&state=${u.searchParams.get("state")}`), env, f);
+    expect(await cb.text()).toContain("Instagram connected");
+    expect(String(calls[0].init!.body)).toContain("client_secret=igsecret");
+    const c = (await getConnection(env, "instagram"))!;
+    expect(c).toMatchObject({ access_token: "LONG", account: { id: "1784", name: "@heavydutysecurityco" } });
+    expect(c.expires_at! - Date.now()).toBeGreaterThan(59 * 24 * 3600 * 1000);
+  });
   it("explains when an app has no keys on the relay", async () => {
     const r = await handle(req("/v1/connect/tiktok", { method: "POST" }), env);
     expect(r.status).toBe(409);
@@ -139,6 +159,37 @@ describe("posting", () => {
     const [r] = await publish(env, { text: "DEMO caption", targets: ["instagram"], media: { canva_design_id: "DAF123", kind: "image" } }, f, 0);
     expect(r).toMatchObject({ target: "instagram", ok: true, ref: "IGPOST", note: "@hdsc" });
     expect(JSON.parse(String(calls[0].init!.body)).format).toEqual({ type: "jpg", quality: 92 });
+  });
+  it("publishes to Instagram through Instagram Login without a Facebook Page", async () => {
+    await saveConnection(env, { provider: "instagram", access_token: "IGT", expires_at: Date.now() + 30 * 24 * 3600 * 1000, account: { id: "1784", name: "@heavydutysecurityco" }, connected_at: "" });
+    const { f, calls } = mockFetch([
+      [/cdn\.example/, () => new Response(new Uint8Array([1]), { headers: { "content-type": "image/jpeg" } })],
+      [/graph\.instagram\.com\/v23\.0\/1784\/media_publish/, c => { expect(String(c.init!.body)).toContain("creation_id=cont9"); return ok({ id: "IGMEDIA" }); }],
+      [/graph\.instagram\.com\/v23\.0\/1784\/media$/, c => { expect(String(c.init!.body)).toContain("access_token=IGT"); return ok({ id: "cont9" }); }],
+      [/graph\.instagram\.com\/v23\.0\/cont9\?fields=status_code/, () => ok({ status_code: "FINISHED" })],
+    ]);
+    const [r] = await publish(env, { text: "DEMO caption", targets: ["instagram"], media: { url: "https://cdn.example/a.jpg", kind: "image" } }, f, 0);
+    expect(r).toMatchObject({ target: "instagram", ok: true, ref: "IGMEDIA", note: "@heavydutysecurityco" });
+    expect(calls.some(c => c.url.includes("graph.facebook.com"))).toBe(false);
+  });
+  it("renews an Instagram token that is close to expiring", async () => {
+    await saveConnection(env, { provider: "instagram", access_token: "OLD", expires_at: Date.now() + 2 * 24 * 3600 * 1000, account: { id: "1784", name: "@h" }, connected_at: "" });
+    const { f } = mockFetch([
+      [/refresh_access_token/, c => { expect(c.url).toContain("grant_type=ig_refresh_token"); return ok({ access_token: "NEW", expires_in: 5184000 }); }],
+      [/cdn\.example/, () => new Response(new Uint8Array([1]), { headers: { "content-type": "image/jpeg" } })],
+      [/1784\/media_publish/, () => ok({ id: "M" })],
+      [/1784\/media$/, c => { expect(String(c.init!.body)).toContain("access_token=NEW"); return ok({ id: "k" }); }],
+      [/k\?fields=status_code/, () => ok({ status_code: "FINISHED" })],
+    ]);
+    const [r] = await publish(env, { text: "DEMO", targets: ["instagram"], media: { url: "https://cdn.example/a.jpg", kind: "image" } }, f, 0);
+    expect(r.ok).toBe(true);
+    expect((await getConnection(env, "instagram"))!.access_token).toBe("NEW");
+  });
+  it("tells the founder how to connect when no Instagram account is available", async () => {
+    const { f } = mockFetch([[/cdn\.example/, () => new Response(new Uint8Array([1]), { headers: { "content-type": "image/jpeg" } })]]);
+    const [r] = await publish(env, { text: "DEMO", targets: ["instagram"], media: { url: "https://cdn.example/a.jpg", kind: "image" } }, f, 0);
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/connect Instagram/);
   });
   it("reports one failed target without stopping the others", async () => {
     await saveConnection(env, { provider: "meta", access_token: "MT", account: { id: "u", name: "W" }, connected_at: "", pages: [{ id: "p1", name: "HDSC", access_token: "PT" }] });

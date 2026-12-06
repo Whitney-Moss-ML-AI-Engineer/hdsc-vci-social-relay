@@ -2,7 +2,7 @@
 import { open, randomId, seal } from "./crypto";
 import type { Env } from "./env";
 
-export type ProviderId = "linkedin" | "google" | "microsoft" | "x" | "meta" | "tiktok" | "canva";
+export type ProviderId = "linkedin" | "google" | "microsoft" | "x" | "meta" | "instagram" | "tiktok" | "canva";
 
 export type MetaPage = { id: string; name: string; access_token: string; instagram?: { id: string; username?: string } | null };
 

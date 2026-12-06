@@ -2,7 +2,7 @@
 // sent to the targets the founder ticked. No scheduling, no bulk, no posting on anyone else's behalf.
 import { HttpError, graphVersion, linkedinVersion, type Env } from "../env";
 import { getJson, usable } from "../providers";
-import { appendLog, putMedia } from "../store";
+import { appendLog, getConnection, putMedia } from "../store";
 import { exportDesign } from "./canva";
 
 type Fetch = typeof fetch;
@@ -124,22 +124,43 @@ async function postFacebook(env: Env, r: PostRequest, media: Media | null, f: Fe
   return { target: "facebook", ok: true, ref: id, url: `https://www.facebook.com/${id}` };
 }
 
+/** Instagram target: uses the Instagram Login connection when there is one (no Facebook Page needed),
+ *  otherwise the Instagram account linked to the connected Facebook Page. */
+async function instagramAccount(env: Env, pageId: string | undefined, f: Fetch) {
+  if (await getConnection(env, "instagram")) {
+    const c = await usable(env, "instagram", f);
+    return { host: "graph.instagram.com", igId: c.account.id, token: c.access_token, label: c.account.name };
+  }
+  const page = await metaPage(env, pageId, f).catch(e => {
+    throw new HttpError(409, "Instagram isn't connected. In Connections, connect Instagram (or Facebook + Instagram with your Page).", e instanceof HttpError ? e.message : undefined);
+  });
+  if (!page.instagram) throw new HttpError(409, `The Page "${page.name}" has no Instagram professional account linked. Connect Instagram directly in Connections instead.`);
+  return { host: "graph.facebook.com", igId: page.instagram.id, token: page.access_token, label: page.instagram.username ? `@${page.instagram.username}` : undefined };
+}
+
+async function igCall(env: Env, f: Fetch, host: string, path: string, params: Record<string, string>) {
+  const res = await f(`https://${host}/${graphVersion(env)}/${path}`, { method: "POST", body: new URLSearchParams(params) });
+  const j = await res.json() as any;
+  if (!res.ok || j.error) throw new HttpError(502, `Instagram: ${j.error?.message || res.status}`, j);
+  return j;
+}
+
 async function postInstagram(env: Env, r: PostRequest, media: Media, f: Fetch, pollMs: number): Promise<PostResult> {
-  const page = await metaPage(env, r.page_id, f);
-  if (!page.instagram) throw new HttpError(409, `The Page "${page.name}" has no Instagram professional account linked.`);
-  const ig = page.instagram.id, tok = page.access_token;
+  const a = await instagramAccount(env, r.page_id, f);
   const isVideo = media.type.startsWith("video");
-  const container = await graph(env, f, `${ig}/media`, isVideo
-    ? { media_type: "REELS", video_url: media.url, caption: r.text, access_token: tok }
-    : { image_url: media.url, caption: r.text, access_token: tok });
+  const container = await igCall(env, f, a.host, `${a.igId}/media`, isVideo
+    ? { media_type: "REELS", video_url: media.url, caption: r.text, access_token: a.token }
+    : { image_url: media.url, caption: r.text, access_token: a.token });
+  let ready = false;
   for (let i = 0; i < 30; i++) {
-    const s = await getJson(f, `https://graph.facebook.com/${graphVersion(env)}/${container.id}?fields=status_code&access_token=${encodeURIComponent(tok)}`, tok);
-    if (s.status_code === "FINISHED") break;
-    if (s.status_code === "ERROR") throw new HttpError(502, "Instagram couldn't process the media.");
+    const s = await getJson(f, `https://${a.host}/${graphVersion(env)}/${container.id}?fields=status_code&access_token=${encodeURIComponent(a.token)}`, a.token);
+    if (s.status_code === "FINISHED") { ready = true; break; }
+    if (s.status_code === "ERROR" || s.status_code === "EXPIRED") throw new HttpError(502, "Instagram couldn't process the media.");
     await new Promise(res => setTimeout(res, pollMs));
   }
-  const pub = await graph(env, f, `${ig}/media_publish`, { creation_id: container.id, access_token: tok });
-  return { target: "instagram", ok: true, ref: pub.id, note: page.instagram.username ? `@${page.instagram.username}` : undefined };
+  if (!ready) throw new HttpError(504, "Instagram is still processing the media. Try Send again in a minute.");
+  const pub = await igCall(env, f, a.host, `${a.igId}/media_publish`, { creation_id: container.id, access_token: a.token });
+  return { target: "instagram", ok: true, ref: pub.id, note: a.label };
 }
 
 async function postTikTok(env: Env, r: PostRequest, media: Media, f: Fetch): Promise<PostResult> {
